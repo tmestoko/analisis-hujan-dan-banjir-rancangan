@@ -1,0 +1,1183 @@
+
+import io
+import warnings
+import numpy as np
+import pandas as pd
+import streamlit as st
+import matplotlib.pyplot as plt
+
+from scipy import stats
+
+
+# ============================================================
+# KONFIGURASI HALAMAN
+# ============================================================
+
+st.set_page_config(
+    page_title="Analisis Hujan dan Banjir Rencana",
+    page_icon="🌧️",
+    layout="wide"
+)
+
+st.title("🌧️ ANALISIS HUJAN DAN DEBIT BANJIR RENCANA")
+st.caption(
+    "Program analisis data hujan, hujan rencana, "
+    "parameter DAS, intensitas hujan, dan hidrograf banjir"
+)
+
+
+# ============================================================
+# DATA KOEFISIEN LIMPASAN
+# ============================================================
+
+DATA_C = {
+    "Rerumputan - tanah pasir, datar (2%)": (0.05, 0.10),
+    "Rerumputan - tanah pasir, rata-rata (2-7%)": (0.10, 0.15),
+    "Rerumputan - tanah pasir, curam (>7%)": (0.15, 0.20),
+    "Rerumputan - tanah gemuk, datar": (0.13, 0.17),
+    "Rerumputan - tanah gemuk, rata-rata (2-7%)": (0.18, 0.22),
+    "Rerumputan - tanah gemuk, curam (>7%)": (0.25, 0.35),
+
+    "Bisnis - daerah kota lama": (0.75, 0.95),
+    "Bisnis - daerah pinggiran": (0.30, 0.70),
+
+    "Perumahan - single family": (0.30, 0.50),
+    "Perumahan - multi units, terpisah-pisah": (0.40, 0.60),
+    "Perumahan - multi units, tertutup": (0.60, 0.75),
+    "Perumahan - suburban": (0.25, 0.40),
+    "Perumahan - daerah rumah-rumah apartemen": (0.50, 0.70),
+
+    "Industri - daerah ringan": (0.50, 0.80),
+    "Industri - daerah berat": (0.60, 0.90),
+
+    "Pertamanan": (0.10, 0.25),
+    "Tempat bermain": (0.20, 0.35),
+    "Halaman kereta api": (0.20, 0.40)
+}
+
+
+# ============================================================
+# FUNGSI ANALISIS STATISTIK HUJAN
+# ============================================================
+
+def hitung_statistik(data):
+    data = np.asarray(data, dtype=float)
+
+    return {
+        "Jumlah data": len(data),
+        "Rata-rata": np.mean(data),
+        "Standar deviasi": np.std(data, ddof=1),
+        "Koefisien variasi": (
+            np.std(data, ddof=1) / np.mean(data)
+        ),
+        "Koefisien kemencengan": stats.skew(data, bias=False),
+        "Koefisien kurtosis": stats.kurtosis(
+            data, fisher=False, bias=False
+        )
+    }
+
+
+def fitting_distribusi(data):
+    data = np.asarray(data, dtype=float)
+
+    hasil = {}
+
+    # Distribusi Normal
+    hasil["Normal"] = (
+        stats.norm.fit(data),
+        stats.norm
+    )
+
+    # Distribusi Gumbel
+    hasil["Gumbel"] = (
+        stats.gumbel_r.fit(data),
+        stats.gumbel_r
+    )
+
+    # Distribusi Log Normal
+    if np.all(data > 0):
+        log_data = np.log10(data)
+        parameter = stats.norm.fit(log_data)
+        hasil["Log Normal"] = (parameter, "lognormal")
+
+        # Distribusi Log Pearson III
+        parameter_lp3 = stats.pearson3.fit(log_data)
+        hasil["Log Pearson III"] = (
+            parameter_lp3,
+            "logpearson"
+        )
+
+    return hasil
+
+
+def hitung_hujan_rencana(nama, parameter, distribusi, periode):
+    peluang = 1 - (1 / periode)
+
+    if nama == "Log Normal":
+        nilai_log = stats.norm.ppf(
+            peluang, *parameter
+        )
+        return 10 ** nilai_log
+
+    elif nama == "Log Pearson III":
+        nilai_log = stats.pearson3.ppf(
+            peluang, *parameter
+        )
+        return 10 ** nilai_log
+
+    else:
+        return distribusi.ppf(
+            peluang, *parameter
+        )
+
+
+def uji_ks(data, nama, parameter, distribusi):
+    data = np.asarray(data, dtype=float)
+
+    if nama in ["Log Normal", "Log Pearson III"]:
+        data_uji = np.log10(data)
+
+        if nama == "Log Normal":
+            distribusi_uji = stats.norm
+        else:
+            distribusi_uji = stats.pearson3
+
+        hasil = stats.kstest(
+            data_uji,
+            distribusi_uji.cdf,
+            args=parameter
+        )
+
+    else:
+        hasil = stats.kstest(
+            data,
+            distribusi.cdf,
+            args=parameter
+        )
+
+    nilai_d = hasil.statistic
+    nilai_kritis = 1.36 / np.sqrt(len(data))
+
+    return nilai_d, nilai_kritis, nilai_d < nilai_kritis
+
+
+def uji_chi_square(data, nama, parameter, distribusi):
+    data = np.asarray(data, dtype=float)
+    n = len(data)
+
+    # Jumlah kelas dengan frekuensi harapan minimal sekitar 5
+    jumlah_kelas = min(10, n // 5)
+
+    if jumlah_kelas < 2:
+        return np.nan, np.nan, False, (
+            "Jumlah data tidak mencukupi."
+        )
+
+    jumlah_parameter = len(parameter)
+    derajat_bebas = jumlah_kelas - 1 - jumlah_parameter
+
+    if derajat_bebas <= 0:
+        return np.nan, np.nan, False, (
+            "Derajat bebas tidak mencukupi."
+        )
+
+    if nama == "Log Normal":
+        data_uji = np.log10(data)
+        dist_uji = stats.norm
+    elif nama == "Log Pearson III":
+        data_uji = np.log10(data)
+        dist_uji = stats.pearson3
+    else:
+        data_uji = data
+        dist_uji = distribusi
+
+    batas_probabilitas = np.linspace(
+        0, 1, jumlah_kelas + 1
+    )
+
+    batas = dist_uji.ppf(
+        batas_probabilitas, *parameter
+    )
+
+    batas[0] = -np.inf
+    batas[-1] = np.inf
+
+    frekuensi_observasi, _ = np.histogram(
+        data_uji, bins=batas
+    )
+
+    frekuensi_harapan = n / jumlah_kelas
+
+    chi_hitung = np.sum(
+        (
+            frekuensi_observasi - frekuensi_harapan
+        ) ** 2 / frekuensi_harapan
+    )
+
+    chi_kritis = stats.chi2.ppf(
+        0.95, derajat_bebas
+    )
+
+    diterima = chi_hitung < chi_kritis
+
+    return (
+        chi_hitung,
+        chi_kritis,
+        diterima,
+        f"Derajat bebas = {derajat_bebas}"
+    )
+
+
+# ============================================================
+# FUNGSI PERHITUNGAN PARAMETER DAS
+# ============================================================
+
+def hitung_kemiringan(HL, H09L, L):
+    """
+    S = (HL/L + H0.9L/(0.9L))/2
+
+    Semua panjang dan beda tinggi menggunakan meter.
+    """
+
+    if L <= 0:
+        raise ValueError("Panjang sungai harus lebih dari 0.")
+
+    S = ((HL / L) + (H09L / (0.9 * L))) / 2
+
+    return S
+
+
+def hitung_waktu_konsentrasi(L, S):
+    """
+    Tc = 0.0195 * (L/sqrt(S))^0.77
+
+    L dalam meter.
+    Tc dalam menit.
+    """
+
+    if L <= 0:
+        raise ValueError("Panjang sungai harus lebih dari 0.")
+
+    if S <= 0:
+        raise ValueError(
+            "Kemiringan lahan harus lebih dari 0."
+        )
+
+    Tc = 0.0195 * (
+        L / np.sqrt(S)
+    ) ** 0.77
+
+    return Tc
+
+
+# ============================================================
+# FUNGSI KOEFISIEN LIMPASAN GABUNGAN
+# ============================================================
+
+def hitung_C_gabungan(data_lahan):
+    total_luas = sum(
+        item["luas"] for item in data_lahan
+    )
+
+    if total_luas <= 0:
+        raise ValueError("Total luas lahan harus lebih dari 0.")
+
+    C_gabungan = sum(
+        item["luas"] * item["C"]
+        for item in data_lahan
+    ) / total_luas
+
+    return C_gabungan, total_luas
+
+
+# ============================================================
+# FUNGSI MONONOBE
+# ============================================================
+
+def hitung_intensitas_mononobe(R24, t_jam):
+    """
+    I = (R24/24) * (24/t)^(2/3)
+
+    R24 dalam mm.
+    t dalam jam.
+    I dalam mm/jam.
+    """
+
+    if R24 <= 0 or t_jam <= 0:
+        raise ValueError(
+            "Curah hujan dan durasi harus lebih dari 0."
+        )
+
+    I = (R24 / 24) * (
+        24 / t_jam
+    ) ** (2 / 3)
+
+    return I
+
+
+# ============================================================
+# FUNGSI HIDROGRAF SATUAN NAKAYASU
+# ============================================================
+
+def hitung_nakayasu(
+    luas_das,
+    panjang_sungai,
+    C,
+    intensitas,
+    durasi_hujan,
+    alpha,
+    dt_menit=5
+):
+    """
+    Perhitungan hidrograf satuan Nakayasu.
+
+    Luas DAS       : km2
+    Panjang sungai : km
+    Intensitas     : mm/jam
+    Durasi hujan   : jam
+    Alpha          : koefisien waktu resesi
+    """
+
+    if luas_das <= 0:
+        raise ValueError("Luas DAS harus lebih dari 0.")
+
+    if panjang_sungai <= 0:
+        raise ValueError(
+            "Panjang sungai harus lebih dari 0."
+        )
+
+    if alpha <= 0:
+        raise ValueError("Alpha harus lebih dari 0.")
+
+    # Waktu konsentrasi dari parameter DAS digunakan
+    # pada perhitungan intensitas hujan sebelumnya.
+
+    # Waktu dasar Tg
+    if panjang_sungai > 15:
+        Tg = 0.4 + 0.058 * panjang_sungai * 1000
+    else:
+        Tg = 0.21 * (
+            panjang_sungai * 1000
+        ) ** 0.7
+
+    # Durasi hujan dalam menit
+    Tr = durasi_hujan * 60
+
+    # Waktu puncak
+    Tp = Tg + 0.8 * Tr
+
+    # Waktu resesi
+    T03 = alpha * Tg
+
+    # Debit puncak hidrograf satuan 1 cm
+    R0 = 1
+
+    Qp = (
+        luas_das * R0
+        / (3.6 * (0.3 * Tp + T03))
+    )
+
+    waktu_maks = Tp + 5 * T03
+
+    waktu = np.arange(
+        0,
+        waktu_maks + dt_menit,
+        dt_menit
+    )
+
+    HU = []
+
+    for t in waktu:
+
+        if t <= Tp:
+            Q = Qp * (t / Tp) ** 2.4
+
+        elif t <= Tp + T03:
+            Q = Qp * (
+                0.3 ** ((t - Tp) / T03)
+            )
+
+        elif t <= Tp + 2.5 * T03:
+            Q = Qp * (
+                0.3 ** (
+                    (t - Tp + 0.5 * T03)
+                    / (1.5 * T03)
+                )
+            )
+
+        else:
+            Q = Qp * (
+                0.3 ** (
+                    (t - Tp + 1.5 * T03)
+                    / (2 * T03)
+                )
+            )
+
+        HU.append(Q)
+
+    HU = np.asarray(HU)
+
+    # Hujan efektif selama durasi hujan
+    # Asumsi intensitas merata selama durasi hujan
+    jumlah_interval_hujan = max(
+        1,
+        int(np.ceil(Tr / dt_menit))
+    )
+
+    durasi_interval_jam = dt_menit / 60
+
+    hujan_efektif_per_interval = (
+        C * intensitas
+        * durasi_interval_jam / 10
+    )
+
+    hujan_efektif = np.full(
+        jumlah_interval_hujan,
+        hujan_efektif_per_interval
+    )
+
+    # Konvolusi hujan efektif dengan hidrograf satuan
+    debit = np.convolve(
+        hujan_efektif,
+        HU
+    )
+
+    waktu_debit = np.arange(
+        len(debit)
+    ) * dt_menit
+
+    Qp_total = np.max(debit)
+
+    return {
+        "waktu": waktu_debit,
+        "debit": debit,
+        "HU": HU,
+        "waktu_HU": waktu,
+        "Qp_satuan": Qp,
+        "Qp_total": Qp_total,
+        "Tg": Tg,
+        "Tp": Tp,
+        "T03": T03,
+        "hujan_efektif": hujan_efektif_per_interval
+    }
+
+
+# ============================================================
+# INPUT DATA HUJAN
+# ============================================================
+
+st.header("1. Input Data Curah Hujan")
+
+file_hujan = st.file_uploader(
+    "Unggah data hujan Excel atau CSV",
+    type=["xlsx", "csv"]
+)
+
+data_hujan = None
+
+if file_hujan is not None:
+
+    try:
+        if file_hujan.name.endswith(".xlsx"):
+            data_hujan = pd.read_excel(file_hujan)
+
+        else:
+            data_hujan = pd.read_csv(
+                file_hujan,
+                sep=None,
+                engine="python"
+            )
+
+        st.write("Pratinjau data hujan:")
+        st.dataframe(
+            data_hujan.head(),
+            use_container_width=True
+        )
+
+        kolom_wajib = [
+            "Tahun",
+            "Curah_Hujan"
+        ]
+
+        if not all(
+            kolom in data_hujan.columns
+            for kolom in kolom_wajib
+        ):
+            st.error(
+                "Nama kolom harus tepat: "
+                "Tahun dan Curah_Hujan."
+            )
+            data_hujan = None
+
+        else:
+            data_hujan["Curah_Hujan"] = pd.to_numeric(
+                data_hujan["Curah_Hujan"],
+                errors="coerce"
+            )
+
+            data_hujan = data_hujan.dropna(
+                subset=["Curah_Hujan"]
+            )
+
+            if (
+                len(data_hujan) < 5
+                or (data_hujan["Curah_Hujan"] <= 0).any()
+            ):
+                st.error(
+                    "Data hujan harus minimal 5 data "
+                    "dan seluruh curah hujan harus positif."
+                )
+                data_hujan = None
+
+    except Exception as e:
+        st.error(f"Gagal membaca file: {e}")
+        data_hujan = None
+
+
+# ============================================================
+# INPUT PARAMETER DAS
+# ============================================================
+
+st.header("2. Input Parameter DAS")
+
+kolom1, kolom2 = st.columns(2)
+
+with kolom1:
+    luas_das = st.number_input(
+        "Luas DAS (km²)",
+        min_value=0.01,
+        value=143.20,
+        step=0.1
+    )
+
+    panjang_sungai_km = st.number_input(
+        "Panjang sungai utama (km)",
+        min_value=0.01,
+        value=20.0,
+        step=0.1
+    )
+
+with kolom2:
+    H_L = st.number_input(
+        "Beda tinggi H pada L (m)",
+        min_value=0.001,
+        value=100.0,
+        step=1.0
+    )
+
+    H_09L = st.number_input(
+        "Beda tinggi H pada 0,9L (m)",
+        min_value=0.001,
+        value=90.0,
+        step=1.0
+    )
+
+panjang_sungai_m = panjang_sungai_km * 1000
+
+
+# ============================================================
+# PERHITUNGAN S DAN TC OTOMATIS
+# ============================================================
+
+st.subheader("Hasil Perhitungan Kemiringan dan Waktu Konsentrasi")
+
+try:
+    S = hitung_kemiringan(
+        H_L,
+        H_09L,
+        panjang_sungai_m
+    )
+
+    Tc_menit = hitung_waktu_konsentrasi(
+        panjang_sungai_m,
+        S
+    )
+
+    Tc_jam = Tc_menit / 60
+
+    col_s, col_tc = st.columns(2)
+
+    with col_s:
+        st.metric(
+            "Kemiringan Lahan (S)",
+            f"{S:.8f}"
+        )
+
+    with col_tc:
+        st.metric(
+            "Waktu Konsentrasi (Tc)",
+            f"{Tc_menit:.3f} menit"
+        )
+
+    with st.expander("Lihat proses perhitungan S dan Tc"):
+
+        st.markdown("**Kemiringan lahan:**")
+
+        st.latex(
+            r"S=\frac{1}{2}\left("
+            r"\frac{H_L}{L}+"
+            r"\frac{H_{0,9L}}{0,9L}"
+            r"\right)"
+        )
+
+        st.write(
+            f"S = 1/2 × ({H_L}/{panjang_sungai_m} "
+            f"+ {H_09L}/{0.9 * panjang_sungai_m})"
+        )
+
+        st.write(f"S = {S:.8f}")
+
+        st.markdown("**Waktu konsentrasi:**")
+
+        st.latex(
+            r"T_c=0,0195\left("
+            r"\frac{L}{\sqrt{S}}"
+            r"\right)^{0,77}"
+        )
+
+        st.write(
+            f"Tc = 0,0195 × "
+            f"({panjang_sungai_m}/√{S:.8f})^0,77"
+        )
+
+        st.write(
+            f"Tc = {Tc_menit:.3f} menit "
+            f"= {Tc_jam:.3f} jam"
+        )
+
+except ValueError as e:
+    st.error(str(e))
+    st.stop()
+
+
+# ============================================================
+# INPUT TATA GUNA LAHAN
+# ============================================================
+
+st.header("3. Input Tata Guna Lahan")
+
+jumlah_lahan = st.number_input(
+    "Jumlah jenis tata guna lahan",
+    min_value=1,
+    max_value=len(DATA_C),
+    value=3,
+    step=1
+)
+
+data_lahan = []
+
+for i in range(int(jumlah_lahan)):
+
+    st.markdown(f"**Jenis lahan {i + 1}**")
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        jenis = st.selectbox(
+            "Tipe daerah aliran",
+            list(DATA_C.keys()),
+            key=f"jenis_{i}"
+        )
+
+    C_min, C_max = DATA_C[jenis]
+
+    with col2:
+        luas_persen = st.number_input(
+            "Luas lahan (%)",
+            min_value=0.0,
+            max_value=100.0,
+            value=float(100 / jumlah_lahan),
+            step=1.0,
+            key=f"luas_{i}"
+        )
+
+    with col3:
+        C = st.number_input(
+            "Nilai C",
+            min_value=float(C_min),
+            max_value=float(C_max),
+            value=float((C_min + C_max) / 2),
+            step=0.01,
+            format="%.2f",
+            key=f"C_{i}"
+        )
+
+    data_lahan.append({
+        "jenis": jenis,
+        "persentase": luas_persen,
+        "luas": luas_das * luas_persen / 100,
+        "C": C
+    })
+
+
+total_persen = sum(
+    item["persentase"] for item in data_lahan
+)
+
+df_lahan = pd.DataFrame(data_lahan)
+
+st.dataframe(
+    df_lahan.rename(columns={
+        "jenis": "Jenis Lahan",
+        "persentase": "Luas (%)",
+        "luas": "Luas (km²)",
+        "C": "Koefisien C"
+    }),
+    use_container_width=True
+)
+
+if not np.isclose(total_persen, 100):
+    st.warning(
+        f"Total persentase luas lahan saat ini "
+        f"{total_persen:.2f}%. Total harus 100%."
+    )
+    C_gabungan = None
+
+else:
+    C_gabungan, total_luas = hitung_C_gabungan(
+        data_lahan
+    )
+
+    st.metric(
+        "Koefisien Limpasan Gabungan (C)",
+        f"{C_gabungan:.4f}"
+    )
+
+
+# ============================================================
+# INPUT NAKAYASU
+# ============================================================
+
+st.header("4. Parameter Hidrograf Nakayasu")
+
+col1, col2 = st.columns(2)
+
+with col1:
+    durasi_hujan = st.number_input(
+        "Durasi hujan (jam)",
+        min_value=0.1,
+        value=1.0,
+        step=0.1
+    )
+
+with col2:
+    alpha = st.number_input(
+        "Koefisien α Nakayasu",
+        min_value=0.1,
+        value=2.0,
+        step=0.1
+    )
+
+
+# ============================================================
+# TOMBOL ANALISIS
+# ============================================================
+
+st.divider()
+
+tombol = st.button(
+    "ANALISIS DATA",
+    type="primary",
+    use_container_width=True
+)
+
+
+if tombol:
+
+    if data_hujan is None:
+        st.error(
+            "Silakan unggah data hujan terlebih dahulu."
+        )
+        st.stop()
+
+    if C_gabungan is None:
+        st.error(
+            "Persentase tata guna lahan harus berjumlah 100%."
+        )
+        st.stop()
+
+    data = data_hujan["Curah_Hujan"].to_numpy(
+        dtype=float
+    )
+
+    # --------------------------------------------------------
+    # ANALISIS STATISTIK
+    # --------------------------------------------------------
+
+    st.header("5. Analisis Statistik Data Hujan")
+
+    statistik = hitung_statistik(data)
+
+    df_statistik = pd.DataFrame(
+        list(statistik.items()),
+        columns=["Parameter", "Nilai"]
+    )
+
+    st.dataframe(
+        df_statistik,
+        use_container_width=True
+    )
+
+    # --------------------------------------------------------
+    # DISTRIBUSI PROBABILITAS
+    # --------------------------------------------------------
+
+    st.header("6. Analisis Distribusi Hujan")
+
+    distribusi = fitting_distribusi(data)
+
+    periode_ulang = [2, 5, 10, 25, 50, 100]
+
+    hasil_distribusi = []
+
+    parameter_distribusi = {}
+
+    for nama, (parameter, dist) in distribusi.items():
+
+        parameter_distribusi[nama] = (
+            parameter,
+            dist
+        )
+
+        D, D_kritis, ks_lulus = uji_ks(
+            data,
+            nama,
+            parameter,
+            dist
+        )
+
+        chi_hitung, chi_kritis, chi_lulus, info = (
+            uji_chi_square(
+                data,
+                nama,
+                parameter,
+                dist
+            )
+        )
+
+        hasil_distribusi.append({
+            "Distribusi": nama,
+            "D hitung": D,
+            "D kritis": D_kritis,
+            "KS": "Diterima" if ks_lulus else "Ditolak",
+            "Chi² hitung": chi_hitung,
+            "Chi² kritis": chi_kritis,
+            "Chi²": (
+                "Diterima"
+                if chi_lulus
+                else "Ditolak"
+            ),
+            "Keterangan": info
+        })
+
+    df_uji = pd.DataFrame(hasil_distribusi)
+
+    st.subheader("Hasil Uji Kesesuaian")
+
+    st.dataframe(
+        df_uji,
+        use_container_width=True
+    )
+
+    # Pemilihan distribusi
+    kandidat = df_uji[
+        (df_uji["KS"] == "Diterima")
+        & (df_uji["Chi²"] == "Diterima")
+    ]
+
+    if len(kandidat) > 0:
+
+        distribusi_terpilih = kandidat.iloc[0]["Distribusi"]
+
+        st.success(
+            f"Distribusi terpilih: {distribusi_terpilih}"
+        )
+
+    else:
+
+        kandidat_ks = df_uji[
+            df_uji["KS"] == "Diterima"
+        ]
+
+        if len(kandidat_ks) > 0:
+
+            distribusi_terpilih = (
+                kandidat_ks.sort_values(
+                    "D hitung"
+                ).iloc[0]["Distribusi"]
+            )
+
+            st.warning(
+                "Tidak ada distribusi yang diterima "
+                "oleh kedua pengujian. Distribusi dipilih "
+                "dari kandidat yang lolos KS dengan "
+                "nilai D terkecil."
+            )
+
+        else:
+            st.error(
+                "Tidak ada distribusi yang lolos uji KS. "
+                "Periksa data dan metode distribusi."
+            )
+            st.stop()
+
+    # --------------------------------------------------------
+    # HUJAN RENCANA
+    # --------------------------------------------------------
+
+    st.header("7. Perhitungan Hujan Rencana")
+
+    parameter, dist = parameter_distribusi[
+        distribusi_terpilih
+    ]
+
+    hasil_hujan = []
+
+    for T in periode_ulang:
+
+        R = hitung_hujan_rencana(
+            distribusi_terpilih,
+            parameter,
+            dist,
+            T
+        )
+
+        hasil_hujan.append({
+            "Periode Ulang (tahun)": T,
+            "Hujan Rencana (mm)": R
+        })
+
+    df_hujan_rencana = pd.DataFrame(
+        hasil_hujan
+    )
+
+    st.dataframe(
+        df_hujan_rencana,
+        use_container_width=True
+    )
+
+    # --------------------------------------------------------
+    # MONONOBE
+    # --------------------------------------------------------
+
+    st.header("8. Intensitas Hujan Metode Mononobe")
+
+    hasil_mononobe = []
+
+    for _, baris in df_hujan_rencana.iterrows():
+
+        T = int(baris["Periode Ulang (tahun)"])
+        R24 = baris["Hujan Rencana (mm)"]
+
+        I = hitung_intensitas_mononobe(
+            R24,
+            Tc_jam
+        )
+
+        hasil_mononobe.append({
+            "Periode Ulang (tahun)": T,
+            "R24 (mm)": R24,
+            "Tc (menit)": Tc_menit,
+            "Tc (jam)": Tc_jam,
+            "Intensitas (mm/jam)": I
+        })
+
+    df_mononobe = pd.DataFrame(
+        hasil_mononobe
+    )
+
+    st.dataframe(
+        df_mononobe,
+        use_container_width=True
+    )
+
+    # --------------------------------------------------------
+    # NAKAYASU
+    # --------------------------------------------------------
+
+    st.header("9. Hidrograf Banjir Metode Nakayasu")
+
+    hasil_hidrograf = {}
+    ringkasan_debit = []
+
+    for _, baris in df_mononobe.iterrows():
+
+        T = int(baris["Periode Ulang (tahun)"])
+        I = baris["Intensitas (mm/jam)"]
+
+        hasil = hitung_nakayasu(
+            luas_das=luas_das,
+            panjang_sungai=panjang_sungai_km,
+            C=C_gabungan,
+            intensitas=I,
+            durasi_hujan=durasi_hujan,
+            alpha=alpha
+        )
+
+        hasil_hidrograf[T] = hasil
+
+        ringkasan_debit.append({
+            "Periode Ulang (tahun)": T,
+            "Tg (menit)": hasil["Tg"],
+            "Tp (menit)": hasil["Tp"],
+            "T0,3 (menit)": hasil["T03"],
+            "Debit Puncak (m³/s)": hasil["Qp_total"]
+        })
+
+    df_ringkasan = pd.DataFrame(
+        ringkasan_debit
+    )
+
+    st.subheader("Ringkasan Debit Banjir Rencana")
+
+    st.dataframe(
+        df_ringkasan,
+        use_container_width=True
+    )
+
+    # --------------------------------------------------------
+    # GRAFIK HIDROGRAF
+    # --------------------------------------------------------
+
+    st.subheader("Grafik Hidrograf Banjir")
+
+    fig, ax = plt.subplots(figsize=(10, 5))
+
+    for T, hasil in hasil_hidrograf.items():
+
+        ax.plot(
+            hasil["waktu"],
+            hasil["debit"],
+            label=f"Periode ulang {T} tahun"
+        )
+
+    ax.set_xlabel("Waktu (menit)")
+    ax.set_ylabel("Debit (m³/s)")
+    ax.set_title("Hidrograf Banjir Rencana")
+    ax.grid(True)
+    ax.legend()
+
+    st.pyplot(fig)
+
+    # --------------------------------------------------------
+    # EKSPOR EXCEL
+    # --------------------------------------------------------
+
+    st.header("10. Unduh Hasil Analisis")
+
+    output = io.BytesIO()
+
+    with pd.ExcelWriter(
+        output,
+        engine="openpyxl"
+    ) as writer:
+
+        data_hujan.to_excel(
+            writer,
+            sheet_name="Data Hujan",
+            index=False
+        )
+
+        df_statistik.to_excel(
+            writer,
+            sheet_name="Statistik",
+            index=False
+        )
+
+        df_uji.to_excel(
+            writer,
+            sheet_name="Uji Distribusi",
+            index=False
+        )
+
+        df_hujan_rencana.to_excel(
+            writer,
+            sheet_name="Hujan Rencana",
+            index=False
+        )
+
+        df_lahan.to_excel(
+            writer,
+            sheet_name="Tata Guna Lahan",
+            index=False
+        )
+
+        df_mononobe.to_excel(
+            writer,
+            sheet_name="Mononobe",
+            index=False
+        )
+
+        df_ringkasan.to_excel(
+            writer,
+            sheet_name="Debit Nakayasu",
+            index=False
+        )
+
+        # Data parameter DAS
+        df_parameter = pd.DataFrame({
+            "Parameter": [
+                "Luas DAS (km²)",
+                "Panjang sungai (m)",
+                "H pada L (m)",
+                "H pada 0,9L (m)",
+                "Kemiringan S",
+                "Waktu konsentrasi (menit)",
+                "Waktu konsentrasi (jam)",
+                "Koefisien limpasan gabungan"
+            ],
+            "Nilai": [
+                luas_das,
+                panjang_sungai_m,
+                H_L,
+                H_09L,
+                S,
+                Tc_menit,
+                Tc_jam,
+                C_gabungan
+            ]
+        })
+
+        df_parameter.to_excel(
+            writer,
+            sheet_name="Parameter DAS",
+            index=False
+        )
+
+        # Data hidrograf masing-masing periode ulang
+        for T, hasil in hasil_hidrograf.items():
+
+            df_hidrograf = pd.DataFrame({
+                "Waktu (menit)": hasil["waktu"],
+                "Debit (m³/s)": hasil["debit"]
+            })
+
+            df_hidrograf.to_excel(
+                writer,
+                sheet_name=f"Hidrograf {T} tahun",
+                index=False
+            )
+
+    output.seek(0)
+
+    st.download_button(
+        label="📥 DOWNLOAD HASIL ANALISIS EXCEL",
+        data=output,
+        file_name="hasil_analisis_hujan_banjir.xlsx",
+        mime=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        ),
+        use_container_width=True
+    )
+
+    st.success(
+        "Analisis selesai. Hasil dapat diunduh dalam format Excel."
+    )
+
+    st.caption(
+        "Catatan: hasil program merupakan hasil perhitungan "
+        "berdasarkan asumsi dan metode yang digunakan. "
+        "Validasi rumus, parameter, dan satuan tetap diperlukan "
+        "sebelum digunakan untuk perencanaan teknik."
+    )
