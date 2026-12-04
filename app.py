@@ -1,4 +1,3 @@
-
 import io
 import warnings
 import numpy as np
@@ -16,14 +15,164 @@ from scipy import stats
 st.set_page_config(
     page_title="Analisis Hujan dan Banjir Rencana",
     page_icon="🌧️",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
-st.title("🌧️ ANALISIS HUJAN DAN DEBIT BANJIR RENCANA")
-st.caption(
-    "Program analisis data hujan, hujan rencana, "
-    "parameter DAS, intensitas hujan, dan hidrograf banjir"
-)
+# ============================================================
+# TAMPILAN: CSS DAN ANIMASI
+# ============================================================
+
+st.markdown("""
+<style>
+    .stApp {
+        background: linear-gradient(180deg, #f4f9ff 0%, #ffffff 42%);
+    }
+    .block-container {
+        padding-top: 1.5rem;
+        padding-bottom: 3rem;
+        max-width: 1200px;
+    }
+    h1, h2, h3 {
+        color: #123b5d;
+    }
+    [data-testid="stMetric"] {
+        background: #f2f8fd;
+        border: 1px solid #d8e8f5;
+        padding: 14px 16px;
+        border-radius: 14px;
+    }
+    div[data-testid="stFileUploader"] {
+        background: #f7fbff;
+        border: 1px dashed #8bb9d8;
+        padding: 12px;
+        border-radius: 12px;
+    }
+    div.stButton > button[kind="primary"] {
+        border-radius: 10px;
+        min-height: 3rem;
+        font-weight: 700;
+        background: #176b9a;
+        border: 0;
+    }
+    div.stDownloadButton > button {
+        border-radius: 10px;
+        font-weight: 600;
+    }
+    .hero {
+        position: relative;
+        overflow: hidden;
+        padding: 28px 30px;
+        border-radius: 20px;
+        color: white;
+        background: linear-gradient(120deg, #0d4268, #167eaa);
+        margin-bottom: 18px;
+    }
+    .hero h1 {
+        color: white;
+        font-size: clamp(1.55rem, 3vw, 2.25rem);
+        margin: 0 0 8px 0;
+    }
+    .hero p {
+        color: #e4f4ff;
+        margin: 0;
+        max-width: 720px;
+    }
+    .rain {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        overflow: hidden;
+    }
+    .drop {
+        position: absolute;
+        top: -35px;
+        width: 2px;
+        height: 25px;
+        border-radius: 5px;
+        background: rgba(220, 245, 255, .75);
+        animation: rainfall 2.8s linear infinite;
+    }
+    .drop:nth-child(1) { left: 68%; animation-delay: .1s; }
+    .drop:nth-child(2) { left: 76%; animation-delay: .8s; height: 18px; }
+    .drop:nth-child(3) { left: 84%; animation-delay: 1.4s; }
+    .drop:nth-child(4) { left: 92%; animation-delay: .5s; height: 20px; }
+    .drop:nth-child(5) { left: 72%; animation-delay: 1.9s; height: 16px; }
+    @keyframes rainfall {
+        0% { transform: translateY(-20px); opacity: 0; }
+        15% { opacity: .8; }
+        100% { transform: translateY(230px); opacity: 0; }
+    }
+    .flow-steps {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 10px;
+        margin: 14px 0 24px 0;
+    }
+    .flow-step {
+        background: white;
+        border: 1px solid #dceaf4;
+        border-radius: 12px;
+        padding: 12px;
+        color: #234b68;
+        font-size: .9rem;
+    }
+    .flow-step b {
+        display: block;
+        color: #1476a5;
+        font-size: 1rem;
+        margin-bottom: 3px;
+    }
+    @media (max-width: 700px) {
+        .flow-steps { grid-template-columns: repeat(2, 1fr); }
+        .hero { padding: 22px 18px; }
+    }
+</style>
+
+<div class="hero">
+  <div class="rain">
+    <span class="drop"></span><span class="drop"></span>
+    <span class="drop"></span><span class="drop"></span>
+    <span class="drop"></span>
+  </div>
+  <h1>🌧️ Analisis Hujan &amp; Banjir Rencana</h1>
+  <p>Pengolahan data curah hujan, penentuan hujan rencana, analisis parameter DAS,
+  hingga perhitungan hidrograf banjir secara terintegrasi.</p>
+</div>
+
+<div class="flow-steps">
+  <div class="flow-step"><b>01 · Data hujan</b>Unggah data curah hujan tahunan</div>
+  <div class="flow-step"><b>02 · Analisis statistik</b>Uji distribusi dan hujan rencana</div>
+  <div class="flow-step"><b>03 · Parameter DAS</b>Kemiringan, Tc, dan limpasan</div>
+  <div class="flow-step"><b>04 · Debit banjir</b>Mononobe dan hidrograf Nakayasu</div>
+</div>
+""", unsafe_allow_html=True)
+
+with st.expander("ℹ️ Petunjuk singkat penggunaan", expanded=False):
+    st.markdown(
+        "1. Unggah file Excel atau CSV dengan kolom **Tahun** dan **Curah_Hujan**.\n"
+        "2. Masukkan parameter DAS dan data tata guna lahan.\n"
+        "3. Lengkapi parameter hidrograf Nakayasu.\n"
+        "4. Tekan **ANALISIS DATA** untuk melihat hasil dan mengunduh laporan Excel."
+    )
+
+
+# ============================================================
+# NAVIGASI RINGKAS
+# ============================================================
+
+with st.sidebar:
+    st.markdown("## 🌧️ Menu Program")
+    st.caption("Analisis hidrologi")
+    st.markdown(
+        "- Input data hujan\\n"
+        "- Parameter DAS\\n"
+        "- Tata guna lahan\\n"
+        "- Parameter Nakayasu\\n"
+        "- Hasil analisis dan ekspor"
+    )
+    st.divider()
+    st.caption("Lengkapi seluruh input sebelum menjalankan analisis.")
 
 
 # ============================================================
