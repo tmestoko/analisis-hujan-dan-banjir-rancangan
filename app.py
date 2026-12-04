@@ -1,3 +1,4 @@
+
 import io
 import warnings
 import numpy as np
@@ -611,76 +612,266 @@ def hitung_nakayasu(
     }
 
 
+
 # ============================================================
 # INPUT DATA HUJAN
 # ============================================================
 
 st.header("1. Input Data Curah Hujan")
 
-file_hujan = st.file_uploader(
-    "Unggah data hujan Excel atau CSV",
-    type=["xlsx", "csv"]
+st.markdown("""
+Pilih sumber data yang ingin digunakan untuk melakukan
+analisis hujan dan perhitungan banjir rencana.
+""")
+
+# ------------------------------------------------------------
+# DATA DEMO
+# ------------------------------------------------------------
+
+data_demo = pd.DataFrame({
+    "Tahun": [
+        2005, 2006, 2007, 2008, 2009,
+        2010, 2011, 2012, 2013, 2014,
+        2015, 2016, 2017, 2018, 2019,
+        2020, 2021, 2022, 2023, 2024
+    ],
+    "Curah_Hujan": [
+        92, 115, 87, 124, 103,
+        145, 98, 132, 110, 156,
+        119, 95, 168, 127, 143,
+        181, 112, 151, 136, 195
+    ]
+})
+
+# ------------------------------------------------------------
+# PILIH SUMBER DATA
+# ------------------------------------------------------------
+
+st.subheader("Pilih Sumber Data")
+
+pilihan_data = st.radio(
+    "Sumber data:",
+    ["Data Demo", "Upload Data Sendiri"],
+    horizontal=True
 )
 
 data_hujan = None
 
-if file_hujan is not None:
+# ------------------------------------------------------------
+# PILIHAN 1: DATA DEMO
+# ------------------------------------------------------------
 
-    try:
-        if file_hujan.name.endswith(".xlsx"):
-            data_hujan = pd.read_excel(file_hujan)
+if pilihan_data == "Data Demo":
 
-        else:
-            data_hujan = pd.read_csv(
-                file_hujan,
-                sep=None,
-                engine="python"
-            )
+    st.info(
+        "Anda menggunakan DATA DEMO. "
+        "Data ini merupakan data simulasi untuk mencoba "
+        "fitur dan alur perhitungan aplikasi."
+    )
 
-        st.write("Pratinjau data hujan:")
+    data_hujan = data_demo.copy()
+
+    with st.expander(
+        "Lihat Data Demo yang Digunakan",
+        expanded=True
+    ):
+
         st.dataframe(
-            data_hujan.head(),
-            use_container_width=True
+            data_hujan,
+            width="stretch",
+            hide_index=True
         )
 
-        kolom_wajib = [
-            "Tahun",
-            "Curah_Hujan"
-        ]
+        st.caption(
+            "Data demo terdiri dari 20 tahun pengamatan "
+            "dengan satuan curah hujan mm."
+        )
 
-        if not all(
-            kolom in data_hujan.columns
-            for kolom in kolom_wajib
-        ):
-            st.error(
-                "Nama kolom harus tepat: "
-                "Tahun dan Curah_Hujan."
-            )
-            data_hujan = None
+# ------------------------------------------------------------
+# PILIHAN 2: UPLOAD DATA SENDIRI
+# ------------------------------------------------------------
 
-        else:
-            data_hujan["Curah_Hujan"] = pd.to_numeric(
-                data_hujan["Curah_Hujan"],
-                errors="coerce"
-            )
+else:
 
-            data_hujan = data_hujan.dropna(
-                subset=["Curah_Hujan"]
-            )
+    st.markdown("#### Format File Excel/CSV")
 
-            if (
-                len(data_hujan) < 5
-                or (data_hujan["Curah_Hujan"] <= 0).any()
-            ):
-                st.error(
-                    "Data hujan harus minimal 5 data "
-                    "dan seluruh curah hujan harus positif."
+    st.write(
+        "Pastikan file yang diunggah memiliki dua kolom "
+        "dengan nama **Tahun** dan **Curah_Hujan**."
+    )
+
+    # Tampilan contoh susunan kolom
+    format_excel = pd.DataFrame({
+        "Tahun": [2005, 2006, 2007, 2008, 2009],
+        "Curah_Hujan": [92, 115, 87, 124, 103]
+    })
+
+    st.dataframe(
+        format_excel,
+        width="stretch",
+        hide_index=True
+    )
+
+    st.caption(
+        "Kolom Tahun berisi tahun pengamatan, sedangkan "
+        "Curah_Hujan berisi curah hujan tahunan dalam mm."
+    )
+
+    file_hujan = st.file_uploader(
+        "Unggah data hujan Excel atau CSV",
+        type=["xlsx", "csv"]
+    )
+
+    if file_hujan is not None:
+
+        try:
+
+            if file_hujan.name.lower().endswith(".xlsx"):
+
+                data_upload = pd.read_excel(file_hujan)
+
+            else:
+
+                data_upload = pd.read_csv(
+                    file_hujan,
+                    sep=None,
+                    engine="python"
                 )
-                data_hujan = None
 
-    except Exception as e:
-        st.error(f"Gagal membaca file: {e}")
-        data_hujan = None
+            # Membersihkan nama kolom
+            data_upload.columns = (
+                data_upload.columns.astype(str).str.strip()
+            )
+
+            kolom_wajib = [
+                "Tahun",
+                "Curah_Hujan"
+            ]
+
+            if not all(
+                kolom in data_upload.columns
+                for kolom in kolom_wajib
+            ):
+
+                st.error(
+                    "Format file tidak sesuai. "
+                    "Nama kolom harus tepat: "
+                    "Tahun dan Curah_Hujan."
+                )
+
+            else:
+
+                data_upload = data_upload[
+                    ["Tahun", "Curah_Hujan"]
+                ].copy()
+
+                # Mengubah data menjadi numerik
+                data_upload["Tahun"] = pd.to_numeric(
+                    data_upload["Tahun"],
+                    errors="coerce"
+                )
+
+                data_upload["Curah_Hujan"] = pd.to_numeric(
+                    data_upload["Curah_Hujan"],
+                    errors="coerce"
+                )
+
+                # Validasi data kosong
+                if data_upload.isnull().any().any():
+
+                    st.error(
+                        "Terdapat data kosong atau bukan angka. "
+                        "Periksa kembali file Excel/CSV."
+                    )
+
+                # Validasi jumlah data
+                elif len(data_upload) < 5:
+
+                    st.error(
+                        "Data curah hujan minimal harus "
+                        "terdiri dari 5 tahun pengamatan."
+                    )
+
+                # Validasi nilai curah hujan
+                elif (
+                    data_upload["Curah_Hujan"] <= 0
+                ).any():
+
+                    st.error(
+                        "Nilai curah hujan harus lebih besar dari nol."
+                    )
+
+                # Validasi tahun duplikat
+                elif data_upload["Tahun"].duplicated().any():
+
+                    st.error(
+                        "Terdapat tahun pengamatan yang duplikat."
+                    )
+
+                else:
+
+                    data_hujan = (
+                        data_upload
+                        .sort_values("Tahun")
+                        .reset_index(drop=True)
+                    )
+
+                    st.success(
+                        "Data curah hujan berhasil diunggah!"
+                    )
+
+        except Exception as e:
+
+            st.error(
+                f"Gagal membaca file: {e}"
+            )
+
+# ------------------------------------------------------------
+# PREVIEW DATA YANG AKAN DIANALISIS
+# ------------------------------------------------------------
+
+if data_hujan is not None:
+
+    st.divider()
+
+    st.subheader("Data Curah Hujan yang Digunakan")
+
+    st.dataframe(
+        data_hujan,
+        width="stretch",
+        hide_index=True
+    )
+
+    kolom1, kolom2, kolom3 = st.columns(3)
+
+    with kolom1:
+
+        st.metric(
+            "Jumlah Data",
+            f"{len(data_hujan)} tahun"
+        )
+
+    with kolom2:
+
+        st.metric(
+            "Curah Hujan Maksimum",
+            f"{data_hujan['Curah_Hujan'].max():.2f} mm"
+        )
+
+    with kolom3:
+
+        st.metric(
+            "Curah Hujan Rata-rata",
+            f"{data_hujan['Curah_Hujan'].mean():.2f} mm"
+        )
+
+else:
+
+    st.warning(
+        "Belum ada data yang siap dianalisis. "
+        "Silakan pilih Data Demo atau unggah file sendiri."
+    )
+
 
 
 # ============================================================
@@ -872,7 +1063,7 @@ st.dataframe(
         "luas": "Luas (km²)",
         "C": "Koefisien C"
     }),
-    use_container_width=True
+    width="stretch"
 )
 
 if not np.isclose(total_persen, 100):
@@ -927,7 +1118,7 @@ st.divider()
 tombol = st.button(
     "ANALISIS DATA",
     type="primary",
-    use_container_width=True
+    width="stretch"
 )
 
 
@@ -964,7 +1155,7 @@ if tombol:
 
     st.dataframe(
         df_statistik,
-        use_container_width=True
+        width="stretch"
     )
 
     # --------------------------------------------------------
@@ -1025,7 +1216,7 @@ if tombol:
 
     st.dataframe(
         df_uji,
-        use_container_width=True
+        width="stretch"
     )
 
     # Pemilihan distribusi
@@ -1102,7 +1293,7 @@ if tombol:
 
     st.dataframe(
         df_hujan_rencana,
-        use_container_width=True
+        width="stretch"
     )
 
     # --------------------------------------------------------
@@ -1137,7 +1328,7 @@ if tombol:
 
     st.dataframe(
         df_mononobe,
-        use_container_width=True
+        width="stretch"
     )
 
     # --------------------------------------------------------
@@ -1181,7 +1372,7 @@ if tombol:
 
     st.dataframe(
         df_ringkasan,
-        use_container_width=True
+        width="stretch"
     )
 
     # --------------------------------------------------------
@@ -1317,7 +1508,7 @@ if tombol:
             "application/vnd.openxmlformats-officedocument."
             "spreadsheetml.sheet"
         ),
-        use_container_width=True
+        width="stretch"
     )
 
     st.success(
