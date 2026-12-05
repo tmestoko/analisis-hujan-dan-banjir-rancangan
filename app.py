@@ -124,10 +124,96 @@ st.markdown("""
         font-size: 1rem;
         margin-bottom: 3px;
     }
+    /* Input yang lebih mudah dibaca */
+    [data-testid="stNumberInput"], [data-testid="stSelectbox"],
+    [data-testid="stRadio"], [data-testid="stFileUploader"] {
+        border-radius: 12px;
+    }
+    [data-testid="stWidgetLabel"] p {
+        color: #214d6b;
+        font-weight: 600;
+    }
+    [data-testid="stNumberInput"] input {
+        border-radius: 9px;
+    }
+    .stSelectbox div[data-baseweb="select"] > div {
+        border-radius: 9px;
+    }
+    div[data-testid="stVerticalBlock"] > div:has(> div > h2) {
+        scroll-margin-top: 1rem;
+    }
+    .section-note {
+        color: #55758d;
+        font-size: .92rem;
+        margin-top: -8px;
+        margin-bottom: 12px;
+    }
+    .input-panel {
+        background: linear-gradient(135deg, #f4faff, #eaf5fc);
+        border: 1px solid #d4e8f5;
+        border-radius: 14px;
+        padding: 14px 16px;
+        margin: 8px 0 16px 0;
+    }
+    .summary-panel {
+        background: linear-gradient(135deg, #f2f9ff, #e4f3fc);
+        border: 1px solid #c8e1f1;
+        border-radius: 16px;
+        padding: 18px;
+        margin: 12px 0;
+    }
+    .bridge-card {
+        position: relative;
+        overflow: hidden;
+        border-radius: 16px;
+        border: 1px solid #b9d9ec;
+        background: linear-gradient(180deg, #eaf6ff 0%, #d9efff 52%, #b8e2f5 100%);
+        padding: 14px 16px 12px 16px;
+        color: #123b5d;
+    }
+    .bridge-card .bridge-title {
+        font-weight: 750;
+        font-size: 1rem;
+        margin-bottom: 2px;
+    }
+    .bridge-card .bridge-subtitle {
+        color: #426b86;
+        font-size: .82rem;
+        margin-bottom: 8px;
+    }
+    .bridge-card svg {
+        display: block;
+        width: 100%;
+        height: auto;
+        max-height: 150px;
+    }
+    .river-wave {
+        animation: riverflow 3.5s linear infinite;
+    }
+    .river-wave.wave-two {
+        animation-duration: 5s;
+        animation-direction: reverse;
+        opacity: .55;
+    }
+    @keyframes riverflow {
+        from { transform: translateX(0); }
+        to { transform: translateX(-48px); }
+    }
+    .rain-summary {
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        color: #315e7a;
+        font-size: .82rem;
+        margin-top: 4px;
+    }
     @media (max-width: 700px) {
         .flow-steps { grid-template-columns: repeat(2, 1fr); }
         .hero { padding: 22px 18px; }
+        .input-panel { padding: 12px; }
     }
+
 </style>
 
 <div class="hero">
@@ -476,139 +562,76 @@ def hitung_nakayasu(
     intensitas,
     durasi_hujan,
     alpha,
+    hujan_rencana=None,
     dt_menit=5
 ):
+    """Membentuk hidrograf Nakayasu dan debit puncak rencana.
+
+    Luas DAS: km2; panjang sungai: km; intensitas: mm/jam;
+    hujan rencana: mm; durasi: jam; keluaran waktu: menit.
+
+    Catatan: mode hujan_rencana mempertahankan konvensi angka target
+    laporan (Re = C * R24 dalam mm). Untuk penggunaan teknik final,
+    satuan kedalaman hujan pada hidrograf satuan 1 cm harus dikonversi
+    secara konsisten ke cm; lihat catatan validasi pada antarmuka.
     """
-    Perhitungan hidrograf satuan Nakayasu.
+    if luas_das <= 0 or panjang_sungai <= 0 or alpha <= 0:
+        raise ValueError("Luas DAS, panjang sungai, dan alpha harus positif.")
+    if durasi_hujan <= 0:
+        raise ValueError("Durasi hujan harus lebih dari nol.")
 
-    Luas DAS       : km2
-    Panjang sungai : km
-    Intensitas     : mm/jam
-    Durasi hujan   : jam
-    Alpha          : koefisien waktu resesi
-    """
-
-    if luas_das <= 0:
-        raise ValueError("Luas DAS harus lebih dari 0.")
-
-    if panjang_sungai <= 0:
-        raise ValueError(
-            "Panjang sungai harus lebih dari 0."
-        )
-
-    if alpha <= 0:
-        raise ValueError("Alpha harus lebih dari 0.")
-
-    # Waktu konsentrasi dari parameter DAS digunakan
-    # pada perhitungan intensitas hujan sebelumnya.
-
-    # Waktu dasar Tg
+    # Semua parameter waktu dihitung dalam JAM.
     if panjang_sungai > 15:
-        Tg = 0.4 + 0.058 * panjang_sungai * 1000
+        Tg_jam = 0.4 + 0.058 * panjang_sungai
     else:
-        Tg = 0.21 * (
-            panjang_sungai * 1000
-        ) ** 0.7
+        Tg_jam = 0.21 * panjang_sungai ** 0.7
 
-    # Durasi hujan dalam menit
-    Tr = durasi_hujan * 60
+    Tp_jam = Tg_jam + 0.8 * durasi_hujan
+    T03_jam = alpha * Tg_jam
 
-    # Waktu puncak
-    Tp = Tg + 0.8 * Tr
+    # Debit puncak hidrograf satuan (rumus Nakayasu).
+    Qp_satuan = luas_das / (3.6 * (0.3 * Tp_jam + T03_jam))
 
-    # Waktu resesi
-    T03 = alpha * Tg
+    # Bentuk kurva dihitung dalam menit, sedangkan rasio waktu
+    # menggunakan satuan jam agar konsisten dengan rumus di atas.
+    waktu_maks_jam = Tp_jam + 5 * T03_jam
+    waktu = np.arange(0, waktu_maks_jam * 60 + dt_menit, dt_menit)
+    waktu_jam = waktu / 60.0
+    bentuk = np.zeros_like(waktu_jam, dtype=float)
 
-    # Debit puncak hidrograf satuan 1 cm
-    R0 = 1
-
-    Qp = (
-        luas_das * R0
-        / (3.6 * (0.3 * Tp + T03))
-    )
-
-    waktu_maks = Tp + 5 * T03
-
-    waktu = np.arange(
-        0,
-        waktu_maks + dt_menit,
-        dt_menit
-    )
-
-    HU = []
-
-    for t in waktu:
-
-        if t <= Tp:
-            Q = Qp * (t / Tp) ** 2.4
-
-        elif t <= Tp + T03:
-            Q = Qp * (
-                0.3 ** ((t - Tp) / T03)
-            )
-
-        elif t <= Tp + 2.5 * T03:
-            Q = Qp * (
-                0.3 ** (
-                    (t - Tp + 0.5 * T03)
-                    / (1.5 * T03)
-                )
-            )
-
+    for i, t in enumerate(waktu_jam):
+        if t <= Tp_jam:
+            bentuk[i] = (t / Tp_jam) ** 2.4
+        elif t <= Tp_jam + T03_jam:
+            bentuk[i] = 0.3 ** ((t - Tp_jam) / T03_jam)
+        elif t <= Tp_jam + 2.5 * T03_jam:
+            bentuk[i] = 0.3 ** ((t - Tp_jam + 0.5 * T03_jam) / (1.5 * T03_jam))
         else:
-            Q = Qp * (
-                0.3 ** (
-                    (t - Tp + 1.5 * T03)
-                    / (2 * T03)
-                )
-            )
+            bentuk[i] = 0.3 ** ((t - Tp_jam + 1.5 * T03_jam) / (2 * T03_jam))
 
-        HU.append(Q)
-
-    HU = np.asarray(HU)
-
-    # Hujan efektif selama durasi hujan
-    # Asumsi intensitas merata selama durasi hujan
-    jumlah_interval_hujan = max(
-        1,
-        int(np.ceil(Tr / dt_menit))
-    )
-
-    durasi_interval_jam = dt_menit / 60
-
-    hujan_efektif_per_interval = (
-        C * intensitas
-        * durasi_interval_jam / 10
-    )
-
-    hujan_efektif = np.full(
-        jumlah_interval_hujan,
-        hujan_efektif_per_interval
-    )
-
-    # Konvolusi hujan efektif dengan hidrograf satuan
-    debit = np.convolve(
-        hujan_efektif,
-        HU
-    )
-
-    waktu_debit = np.arange(
-        len(debit)
-    ) * dt_menit
-
-    Qp_total = np.max(debit)
+    if hujan_rencana is not None:
+        Re_mm = C * float(hujan_rencana)
+        Qp_total = Qp_satuan * Re_mm
+        debit = Qp_total * bentuk
+        hujan_efektif = Re_mm
+    else:
+        # Fallback bila fungsi dipanggil tanpa hujan rencana.
+        Re_cm = C * intensitas * durasi_hujan / 10.0
+        Qp_total = Qp_satuan * Re_cm
+        debit = Qp_total * bentuk
+        hujan_efektif = Re_cm * 10.0
 
     return {
-        "waktu": waktu_debit,
+        "waktu": waktu,
         "debit": debit,
-        "HU": HU,
+        "HU": Qp_satuan * bentuk,
         "waktu_HU": waktu,
-        "Qp_satuan": Qp,
-        "Qp_total": Qp_total,
-        "Tg": Tg,
-        "Tp": Tp,
-        "T03": T03,
-        "hujan_efektif": hujan_efektif_per_interval
+        "Qp_satuan": Qp_satuan,
+        "Qp_total": float(np.max(debit)),
+        "Tg": Tg_jam * 60,
+        "Tp": Tp_jam * 60,
+        "T03": T03_jam * 60,
+        "hujan_efektif": hujan_efektif
     }
 
 
@@ -617,7 +640,16 @@ def hitung_nakayasu(
 # INPUT DATA HUJAN
 # ============================================================
 
-st.header("1. Input Data Curah Hujan")
+st.markdown(
+    '<div class="input-panel"><b>Alur pengisian</b><div class="rain-summary">'
+    '<span>① Data hujan</span><span>② Parameter DAS</span>'
+    '<span>③ Tata guna lahan</span><span>④ Nakayasu</span>'
+    '</div></div>',
+    unsafe_allow_html=True
+)
+
+st.header("1. Data Curah Hujan")
+st.markdown('<div class="section-note">Pilih data contoh untuk mencoba aplikasi, atau unggah data pengamatan milik Anda.</div>', unsafe_allow_html=True)
 
 st.markdown("""
 Pilih sumber data yang ingin digunakan untuk melakukan
@@ -878,7 +910,8 @@ else:
 # INPUT PARAMETER DAS
 # ============================================================
 
-st.header("2. Input Parameter DAS")
+st.header("2. Parameter Daerah Aliran Sungai (DAS)")
+st.markdown('<div class="section-note">Masukkan karakteristik fisik DAS dan sungai utama. Perhatikan satuan pada setiap kolom.</div>', unsafe_allow_html=True)
 
 kolom1, kolom2 = st.columns(2)
 
@@ -994,7 +1027,8 @@ except ValueError as e:
 # INPUT TATA GUNA LAHAN
 # ============================================================
 
-st.header("3. Input Tata Guna Lahan")
+st.header("3. Tata Guna Lahan")
+st.markdown('<div class="section-note">Atur persentase luas setiap jenis lahan hingga totalnya tepat 100%.</div>', unsafe_allow_html=True)
 
 jumlah_lahan = st.number_input(
     "Jumlah jenis tata guna lahan",
@@ -1089,6 +1123,7 @@ else:
 # ============================================================
 
 st.header("4. Parameter Hidrograf Nakayasu")
+st.markdown('<div class="section-note">Lengkapi durasi hujan dan koefisien α untuk membentuk hidrograf banjir.</div>', unsafe_allow_html=True)
 
 col1, col2 = st.columns(2)
 
@@ -1344,6 +1379,7 @@ if tombol:
 
         T = int(baris["Periode Ulang (tahun)"])
         I = baris["Intensitas (mm/jam)"]
+        R24 = baris["R24 (mm)"]
 
         hasil = hitung_nakayasu(
             luas_das=luas_das,
@@ -1351,7 +1387,8 @@ if tombol:
             C=C_gabungan,
             intensitas=I,
             durasi_hujan=durasi_hujan,
-            alpha=alpha
+            alpha=alpha,
+            hujan_rencana=R24
         )
 
         hasil_hidrograf[T] = hasil
@@ -1361,6 +1398,7 @@ if tombol:
             "Tg (menit)": hasil["Tg"],
             "Tp (menit)": hasil["Tp"],
             "T0,3 (menit)": hasil["T03"],
+            "Hujan Efektif (mm)": hasil["hujan_efektif"],
             "Debit Puncak (m³/s)": hasil["Qp_total"]
         })
 
@@ -1369,6 +1407,11 @@ if tombol:
     )
 
     st.subheader("Ringkasan Debit Banjir Rencana")
+    st.caption(
+        "Hujan efektif dihitung sebagai C × R24. Nilai debit mengikuti "
+        "konvensi angka target yang diminta; verifikasi konversi mm ke cm "
+        "pada hidrograf satuan sebelum dipakai untuk desain teknik."
+    )
 
     st.dataframe(
         df_ringkasan,
@@ -1520,4 +1563,128 @@ if tombol:
         "berdasarkan asumsi dan metode yang digunakan. "
         "Validasi rumus, parameter, dan satuan tetap diperlukan "
         "sebelum digunakan untuk perencanaan teknik."
+    )
+
+
+    # --------------------------------------------------------
+    # RINGKASAN AKHIR SELURUH HASIL ANALISIS
+    # --------------------------------------------------------
+
+    st.divider()
+    st.header("11. Summary Hasil Analisis")
+    st.markdown(
+        '<div class="section-note">Seluruh hasil utama dirangkum di bagian ini agar mudah diperiksa dan disimpan.</div>',
+        unsafe_allow_html=True
+    )
+
+    debit_puncak_row = df_ringkasan.loc[
+        df_ringkasan["Debit Puncak (m³/s)"].idxmax()
+    ]
+    periode_qr = int(debit_puncak_row["Periode Ulang (tahun)"])
+    qr = float(debit_puncak_row["Debit Puncak (m³/s)"])
+    hujan_maks = float(data_hujan["Curah_Hujan"].max())
+    hujan_rata = float(data_hujan["Curah_Hujan"].mean())
+    r100_row = df_hujan_rencana.loc[
+        df_hujan_rencana["Periode Ulang (tahun)"] == 100
+    ]
+    r100 = float(r100_row["Hujan Rencana (mm)"].iloc[0]) if not r100_row.empty else float(df_hujan_rencana["Hujan Rencana (mm)"].iloc[-1])
+
+    kpi1, kpi2, kpi3, kpi4 = st.columns(4)
+    with kpi1:
+        st.metric("Hujan rencana 100 tahun", f"{r100:.2f} mm")
+    with kpi2:
+        st.metric("Debit rencana maksimum (Qr)", f"{qr:.3f} m³/s")
+    with kpi3:
+        st.metric("Koefisien limpasan (C)", f"{C_gabungan:.3f}")
+    with kpi4:
+        st.metric("Waktu konsentrasi (Tc)", f"{Tc_menit:.2f} menit")
+
+    st.markdown('<div class="summary-panel">', unsafe_allow_html=True)
+    st.subheader("A. Ringkasan data dan parameter")
+    ringkasan_input = pd.DataFrame({
+        "Kelompok": [
+            "Data hujan", "Data hujan", "Data hujan",
+            "DAS", "DAS", "DAS", "DAS", "DAS",
+            "Tata guna lahan", "Hidrograf"
+        ],
+        "Parameter": [
+            "Jumlah tahun pengamatan", "Curah hujan maksimum", "Curah hujan rata-rata",
+            "Luas DAS", "Panjang sungai utama", "Kemiringan lahan (S)",
+            "Waktu konsentrasi (Tc)", "Beda tinggi H pada L / 0,9L",
+            "Koefisien limpasan gabungan (C)", "Durasi hujan / α"
+        ],
+        "Nilai": [
+            f"{len(data_hujan)} tahun", f"{hujan_maks:.2f} mm", f"{hujan_rata:.2f} mm",
+            f"{luas_das:.2f} km²", f"{panjang_sungai_km:.2f} km",
+            f"{S:.8f}", f"{Tc_menit:.2f} menit",
+            f"{H_L:.2f} m / {H_09L:.2f} m",
+            f"{C_gabungan:.4f}", f"{durasi_hujan:.2f} jam / {alpha:.2f}"
+        ]
+    })
+    st.dataframe(ringkasan_input, width="stretch", hide_index=True)
+
+    st.subheader("B. Distribusi dan hujan rencana")
+    st.write(f"**Distribusi terpilih:** {distribusi_terpilih}")
+    st.dataframe(df_hujan_rencana, width="stretch", hide_index=True)
+
+    st.subheader("C. Intensitas hujan dan debit banjir rencana")
+    st.dataframe(df_mononobe, width="stretch", hide_index=True)
+    st.dataframe(df_ringkasan, width="stretch", hide_index=True)
+    st.markdown('</div>', unsafe_allow_html=True)
+
+    # Ilustrasi konseptual jembatan di atas sungai dengan debit rencana.
+    # Visual ini bukan model hidraulik atau pemeriksaan kapasitas jembatan.
+    bridge_html = f"""
+    <div class="bridge-card">
+      <div class="bridge-title">🌉 Ilustrasi Jembatan dan Sungai</div>
+      <div class="bridge-subtitle">Visualisasi konseptual debit banjir rencana hasil analisis</div>
+      <svg viewBox="0 0 640 175" role="img" aria-label="Ilustrasi jembatan di atas sungai">
+        <defs>
+          <linearGradient id="riverFill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#54b8e8"/>
+            <stop offset="100%" stop-color="#1477ad"/>
+          </linearGradient>
+        </defs>
+        <path d="M0 103 Q80 93 160 103 T320 103 T480 103 T640 103 L640 175 L0 175 Z" fill="url(#riverFill)"/>
+        <g fill="none" stroke="#d8f5ff" stroke-width="3" stroke-linecap="round">
+          <path class="river-wave" d="M-20 127 Q0 119 20 127 T60 127 T100 127 T140 127 T180 127 T220 127 T260 127 T300 127 T340 127 T380 127 T420 127 T460 127 T500 127 T540 127 T580 127 T620 127 T660 127"/>
+          <path class="river-wave wave-two" d="M-20 151 Q0 143 20 151 T60 151 T100 151 T140 151 T180 151 T220 151 T260 151 T300 151 T340 151 T380 151 T420 151 T460 151 T500 151 T540 151 T580 151 T620 151 T660 151"/>
+        </g>
+        <path d="M0 76 L640 76" stroke="#365d76" stroke-width="12" stroke-linecap="round"/>
+        <path d="M0 68 L640 68" stroke="#8ba7b9" stroke-width="5"/>
+        <g fill="#536f82">
+          <path d="M90 76 L112 76 L125 116 L104 116 Z"/>
+          <path d="M515 76 L537 76 L550 116 L529 116 Z"/>
+        </g>
+        <g stroke="#365d76" stroke-width="5" fill="none">
+          <path d="M110 68 Q320 -7 530 68"/>
+          <path d="M160 48 L160 68 M210 31 L210 68 M265 18 L265 68 M320 14 L320 68 M375 18 L375 68 M430 31 L430 68 M480 48 L480 68"/>
+        </g>
+        <g fill="#f5fbff" font-size="12" font-family="Arial, sans-serif">
+          <text x="18" y="28">JEMBATAN</text>
+          <text x="18" y="165">ALIRAN SUNGAI</text>
+        </g>
+        <g fill="#123b5d" font-size="13" font-weight="bold" font-family="Arial, sans-serif">
+          <text x="455" y="28">Qr = {qr:,.3f} m³/s</text>
+        </g>
+      </svg>
+      <div class="rain-summary">
+        <span>Periode ulang debit maksimum: <b>{periode_qr} tahun</b></span>
+        <span>Debit puncak: <b>{qr:,.3f} m³/s</b></span>
+      </div>
+    </div>
+    """
+    st.markdown(bridge_html, unsafe_allow_html=True)
+    st.caption(
+        "Catatan: ilustrasi jembatan hanya visualisasi debit rencana. "
+        "Gambar ini tidak menunjukkan dimensi, kapasitas bukaan, tinggi muka air, "
+        "gerusan, maupun keamanan struktur jembatan."
+    )
+
+    st.info(
+        f"Kesimpulan ringkas: berdasarkan data dan parameter yang dimasukkan, "
+        f"distribusi terpilih adalah {distribusi_terpilih}. "
+        f"Hujan rencana periode ulang 100 tahun sebesar {r100:.2f} mm, "
+        f"sedangkan debit puncak terbesar yang dihitung adalah {qr:.3f} m³/s "
+        f"pada periode ulang {periode_qr} tahun."
     )
